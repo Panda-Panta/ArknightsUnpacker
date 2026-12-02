@@ -1,8 +1,9 @@
 from __future__ import annotations
+from math import floor
 from PySide6.QtCore import QSignalBlocker, Signal, Qt
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QCheckBox, QPushButton, QSplitter, QTableView, QTextBrowser, QAbstractItemView, QComboBox, QFrame, QStackedWidget
 from arknights_unpacker.contracts import BuildSpec
-from .models import RecordsModel, STATUS, selected_records, value
+from .models import RecordsModel, STATUS, is_latest_addition, selected_records, time_text, value
 from .profile_html import profile_html
 
 
@@ -15,6 +16,11 @@ def rarity_text(row):
     if str(rarity).startswith('TIER_'):
         return str(rarity).split('_')[-1] + ' ★'
     return str(rarity)
+
+
+def _update_second(row):
+    updated_at = row.get('updated_at')
+    return None if updated_at is None else floor(updated_at)
 
 
 class _ModuleRecordsModel(RecordsModel):
@@ -127,9 +133,10 @@ class EntityView(QWidget):
         list_layout.addLayout(list_heading)
         columns = [('干员名称', lambda r: r.get('name', '') + (' · 未确认可获取' if r.get('obtainable') is False else '')),
                    ('星级', rarity_text), ('职业', lambda r: PROFESSIONS.get(r.get('profession'), r.get('profession', ''))),
-                   ('状态', lambda r: STATUS.get(r.get('status'), r.get('status', '历史未知'))), ('ID', 'id')]
+                   ('状态', self.status_label), ('ID', 'id')]
         if kind == 'modules':
-            columns = [('模组名称', 'name'), ('所属干员', 'char_name'), ('类型', 'type'), ('状态', lambda r: STATUS.get(r.get('status'), r.get('status', '历史未知'))), ('ID', 'id')]
+            columns = [('模组名称', 'name'), ('所属干员', 'char_name'), ('类型', 'type'), ('状态', self.status_label), ('ID', 'id')]
+        columns.insert(-1, ('资料更新时间', lambda row: time_text(_update_second(row)), _update_second))
         self.model = (_ModuleRecordsModel if kind == 'modules' else RecordsModel)(columns, self)
         self.table = QTableView()
         self.table.setObjectName(kind + 'Table')
@@ -141,7 +148,7 @@ class EntityView(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setStretchLastSection(True)
-        for column, width in enumerate([190, 140, 65, 110] if kind == 'modules' else [190, 70, 80, 110]):
+        for column, width in enumerate([190, 140, 65, 110, 172] if kind == 'modules' else [190, 70, 80, 110, 172]):
             self.table.setColumnWidth(column, width)
         self.table.selectionModel().selectionChanged.connect(self.select_profile)
         self.list_stack = QStackedWidget()
@@ -235,12 +242,12 @@ class EntityView(QWidget):
         self.export_selected = QPushButton('合并导出选中模组' if kind == 'modules' else '导出选中资料')
         self.export_selected.setProperty('primary', True)
         self.export_selected.clicked.connect(lambda: self.request_export(False))
-        self.export_new = QPushButton('合并导出本次新增' if kind == 'modules' else '一键导出本次新增')
+        self.export_new = QPushButton('合并导出最近新增' if kind == 'modules' else '一键导出最近新增')
         if kind == 'modules':
             scope_tip = '优先使用全部已勾选模组（包含被筛选隐藏的项）；未勾选时使用选中行。PNG 按设置排版，HTML 合并为一个页面。'
             self.export_selected.setToolTip(scope_tip)
             self.preview_selected.setToolTip(scope_tip)
-            self.export_new.setToolTip('合并导出相对历史基线已确认新增的全部模组，不受当前搜索、筛选或勾选影响。')
+            self.export_new.setToolTip('合并导出最近一批确认新增的全部模组。')
         self.export_new.setEnabled(False)
         self.export_new.clicked.connect(lambda: self.request_export(True))
         buttons.addWidget(self.export_new)
@@ -277,11 +284,14 @@ class EntityView(QWidget):
                 if entity_id not in known_ids:
                     self.all_rows.append({'id': entity_id, 'name': change.get('name', entity_id),
                                           'status': change.get('kind', 'removed')})
-        self.export_new.setEnabled(comparable and any(r['status'] in ('added', 'new') for r in self.all_rows))
+        has_additions = any(is_latest_addition(row) for row in self.all_rows)
+        self.export_new.setEnabled(has_additions)
         locale = value(snapshot, 'locale', 'unknown')
         locale_label = {'unknown': '区服未知', 'zh_CN': '简体中文／国服（用户声明）'}.get(locale, str(locale))
-        self.summary.setText(f'{len(rows):,} 项资料　·　版本 {value(snapshot, "version", "未知")}　·　{locale_label}　·　' +
-                             (f'对照基线 {value(changes, "baseline_id")}' if comparable else '首次数据快照，历史未知。可导入同服完整历史基线。'))
+        comparison_label = f'对照基线 {value(changes, "baseline_id")}' if comparable else '首次数据快照，历史未知。可导入同服完整历史基线。'
+        if not comparable and has_additions:
+            comparison_label = '已保留最近新增名单'
+        self.summary.setText(f'{len(rows):,} 项资料　·　版本 {value(snapshot, "version", "未知")}　·　{locale_label}　·　{comparison_label}')
         self.diagnostics.setText('\n'.join(str(message) for message in diagnostics))
         self.diagnostics.setVisible(bool(diagnostics))
         self.refresh()
@@ -306,11 +316,18 @@ class EntityView(QWidget):
         self.module_choice.blockSignals(False)
         self.refresh()
 
+    def status_label(self, row):
+        if self.only_new.isChecked() and is_latest_addition(row):
+            return STATUS['added']
+        status = row.get('status', '历史未知')
+        return STATUS.get(status, status)
+
     def refresh(self, *_):
         query = self.search.text().strip().casefold()
-        rows = [r for r in self.all_rows if not query or query in ' '.join(str(v) for v in r.values()).casefold()]
+        rows = [row for row in self.all_rows if not query or query in
+                ' '.join(str(field) for key, field in row.items() if key != 'latest_added').casefold()]
         if self.only_new.isChecked():
-            rows = [r for r in rows if r.get('status') in ('added', 'new')]
+            rows = [row for row in rows if is_latest_addition(row)]
         self.model.replace(rows)
         self.update_empty_state()
         self.select_profile()
@@ -428,9 +445,7 @@ class EntityView(QWidget):
 
     def request_export(self, only_new):
         if only_new:
-            if not value(self.changes, 'baseline_id'):
-                return
-            ids = [str(r['id']) for r in self.all_rows if r['status'] in ('added', 'new')]
+            ids = [str(row['id']) for row in self.all_rows if is_latest_addition(row)]
         else:
             ids = self.chosen_ids()
         if ids:

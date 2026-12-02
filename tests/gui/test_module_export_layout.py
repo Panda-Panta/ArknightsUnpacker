@@ -78,7 +78,7 @@ def test_paged_module_option_commits_to_disk_and_restores(qtbot, tmp_path):
 def test_module_merge_selection_emits_only_selected_available_ids(qtbot):
     view = modules(qtbot)
     assert view.export_selected.text() == '合并导出选中模组'
-    assert view.export_new.text() == '合并导出本次新增'
+    assert view.export_new.text() == '合并导出最近新增'
     select_ids(view, {'equip_new', 'equip_changed', 'equip_gone'})
     exports = []
     view.export_requested.connect(lambda ids, only_new: exports.append((ids, only_new)))
@@ -113,11 +113,11 @@ def test_module_merge_does_not_invent_new_items_without_a_baseline(qtbot):
     assert all(row['status'] == 'unknown' for row in view.all_rows)
 
 
-def test_operator_buttons_and_export_signal_are_unchanged(qtbot):
+def test_operator_export_buttons_keep_selected_and_batch_actions(qtbot):
     view = OperatorView()
     qtbot.addWidget(view)
     assert view.export_selected.text() == '导出选中资料'
-    assert view.export_new.text() == '一键导出本次新增'
+    assert view.export_new.text() == '一键导出最近新增'
     view.set_rows([{'id': 'char_a', 'name': '干员甲'}, {'id': 'char_b', 'name': '干员乙'}],
         EntityChangeSet('before', 'after', operators=[{'id': 'char_b', 'kind': 'added'}]))
     index = view.model.index(0, 0)

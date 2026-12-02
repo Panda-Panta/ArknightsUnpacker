@@ -183,14 +183,151 @@ class CatalogStore:
             rows = db.execute('SELECT id AS snapshot_id,profile_id,started AS started_at,finished AS finished_at,complete FROM scans WHERE profile_id=? ORDER BY started DESC,rowid DESC', (profile_id,)).fetchall()
         return [dict(row) for row in rows]
 
+    @staticmethod
+    def _same_entity_locale(before, after):
+        return before == after or 'unknown' in (before, after)
+
+    def _entity_addition_state(self, db, profile_id):
+        from ..gamedata.repository import IDENTITY_TABLES, entity_identities
+
+        saved = db.execute("SELECT snapshot_id,changes FROM result_state WHERE profile_id=? AND kind='entity_additions'",
+                           (profile_id,)).fetchone()
+        latest = db.execute('SELECT id,created,complete FROM data_snapshots WHERE profile_id=? ORDER BY created DESC,rowid DESC LIMIT 1',
+                            (profile_id,)).fetchone()
+        if latest is None:
+            return {}
+        previous_state = json.loads(saved['changes']) if saved else {}
+        if saved and saved['snapshot_id'] == latest['id'] and all('updated_at' in item for item in previous_state.values()):
+            return previous_state
+
+        # An older program can save observations without updating the batch.
+        # Walk the local snapshots to recover the latest additions of each kind.
+        state, newer = {}, {}
+        pending = set(IDENTITY_TABLES)
+        rows = db.execute('SELECT payload FROM data_snapshots WHERE profile_id=? ORDER BY created DESC,rowid DESC',
+                          (profile_id,))
+        for row in rows:
+            data = loads_snapshot(row['payload'])
+            for kind in tuple(pending):
+                identities = entity_identities(data, kind)
+                if identities is None:
+                    continue
+                known, eligible = identities
+                if kind not in state:
+                    state[kind] = {'locale': data.locale, 'known_ids': sorted(known), 'added_ids': [], 'updated_at': {}}
+                elif not self._same_entity_locale(state[kind]['locale'], data.locale):
+                    pending.remove(kind)
+                    continue
+                else:
+                    newer_ids, observed_at = newer[kind]
+                    added = newer_ids - known
+                    if added:
+                        state[kind]['added_ids'] = sorted(added)
+                        if observed_at:
+                            state[kind]['updated_at'] = dict.fromkeys(added, observed_at)
+                        pending.remove(kind)
+                newer[kind] = eligible, data.created_at
+            if not pending:
+                break
+
+        for kind, item in state.items():
+            before = previous_state.get(kind)
+            if before and self._same_entity_locale(before['locale'], item['locale']):
+                if not item['added_ids']:
+                    item['added_ids'] = before['added_ids']
+                if before.get('explicit_added_ids'):
+                    item['explicit_added_ids'] = before['explicit_added_ids']
+                times = item['updated_at']
+                for identifier, observed_at in before.get('updated_at', {}).items():
+                    times[identifier] = max(times.get(identifier, observed_at), observed_at)
+        # Existing automatic comparison results can establish semantic changes
+        # without rebuilding full profiles for the saved history.
+        result = db.execute("""SELECT changes,baseline IS NOT NULL AS explicit FROM result_state
+                               WHERE profile_id=? AND kind='data' AND snapshot_id=?""",
+                            (profile_id, latest['id'])).fetchone()
+        if result:
+            changes = EntityChangeSet(**json.loads(result['changes']))
+            if result['explicit']:
+                self._remember_explicit_additions(state, changes)
+            elif latest['complete']:
+                self._remember_entity_changes(state, changes, latest['created'])
+        if state:
+            self._save_result(db, profile_id, 'entity_additions', latest['id'], state)
+        return state
+
+    @staticmethod
+    def _remember_explicit_additions(state, changes):
+        from ..gamedata.diff import COMPARISON_VERSION
+
+        if changes.comparison_version != COMPARISON_VERSION:
+            return
+        for kind, item in state.items():
+            if item['added_ids']:
+                continue
+            id_key = 'char_id' if kind == 'operators' else 'equip_id'
+            confirmed = {change.get(id_key) or change.get('id') for change in getattr(changes, kind)
+                         if change.get('kind') == 'added'}
+            if confirmed - {None}:
+                item['explicit_added_ids'] = sorted(confirmed - {None})
+
+    def latest_entity_additions(self, profile_id: str) -> dict[str, set[str]]:
+        return self.latest_entity_observations(profile_id)[0]
+
+    @staticmethod
+    def _remember_entity_changes(state, changes, observed_at):
+        from ..gamedata.diff import COMPARISON_VERSION
+
+        if not observed_at or not changes.baseline_id or changes.comparison_version != COMPARISON_VERSION:
+            return
+        for kind, item in state.items():
+            times = item['updated_at']
+            for change in getattr(changes, kind):
+                if change.get('kind') in ('modified', 'form_added') and (identifier := change.get('id')):
+                    times[identifier] = max(times.get(identifier, observed_at), observed_at)
+
+    def latest_entity_observations(self, profile_id: str) -> tuple[dict[str, set[str]], dict[str, dict[str, float]]]:
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            state = self._entity_addition_state(db, profile_id)
+        additions = {kind: set(item['added_ids'] or item.get('explicit_added_ids', ())) for kind, item in state.items()}
+        return additions, {kind: item['updated_at'] for kind, item in state.items()}
+
+    def _record_entity_additions(self, db, profile_id, data, explicit_changes, local_changes):
+        from ..gamedata.repository import IDENTITY_TABLES, entity_identities
+
+        identities = {kind: identity for kind in IDENTITY_TABLES
+                      if (identity := entity_identities(data, kind)) is not None}
+        state = self._entity_addition_state(db, profile_id)
+        for kind, (known, eligible) in identities.items():
+            before = state.get(kind)
+            item = {'locale': data.locale, 'known_ids': sorted(known), 'added_ids': [], 'updated_at': {}}
+            if before and self._same_entity_locale(before['locale'], data.locale):
+                added = eligible.difference(before['known_ids'])
+                item['added_ids'] = sorted(added) if added else before['added_ids']
+                item['updated_at'] = before['updated_at']
+                if data.created_at:
+                    item['updated_at'].update(dict.fromkeys(added, data.created_at))
+                if before.get('explicit_added_ids'):
+                    item['explicit_added_ids'] = before['explicit_added_ids']
+            state[kind] = item
+        if explicit_changes is not None:
+            self._remember_explicit_additions(state, explicit_changes)
+        if data.complete and local_changes is not None:
+            self._remember_entity_changes(state, local_changes, data.created_at)
+        if state:
+            self._save_result(db, profile_id, 'entity_additions', data.snapshot_id, state)
+
     def save_data_snapshot(self, profile_id: str, data: GameDataSnapshot,
-                           changes: EntityChangeSet | None = None, *, baseline=None):
+                           changes: EntityChangeSet | None = None, *, baseline=None,
+                           local_changes: EntityChangeSet | None = None):
         with self._connect() as db:
             db.execute('BEGIN IMMEDIATE')
             if changes is None:
                 from ..gamedata import compare_entities
                 row = db.execute('SELECT payload FROM data_snapshots WHERE profile_id=? AND complete=1 ORDER BY created DESC,rowid DESC LIMIT 1', (profile_id,)).fetchone()
-                changes = compare_entities(loads_snapshot(row['payload']) if row else None, data)
+                local_changes = changes = compare_entities(loads_snapshot(row['payload']) if row else None, data)
+            if baseline is None:
+                local_changes = changes
             existing = db.execute('SELECT complete FROM data_snapshots WHERE profile_id=? AND id=?', (profile_id, data.snapshot_id)).fetchone()
             if not data.complete and existing is not None and existing['complete']:
                 # Content IDs omit observation failures. A failed read of the
@@ -199,6 +336,8 @@ class CatalogStore:
                 # sharing table objects without modifying or copying their tree.
                 data = replace(data, snapshot_id=f'{data.snapshot_id}:partial:{uuid.uuid4().hex}',
                                sources={**data.sources, '_content_snapshot_id': data.snapshot_id})
+            self._record_entity_additions(db, profile_id, data, changes if baseline is not None else None,
+                                          local_changes)
             payload = dumps_snapshot(data)
             db.execute('INSERT OR REPLACE INTO data_snapshots VALUES(?,?,?,?,?,?,?)',
                        (data.snapshot_id, profile_id, data.created_at, int(data.complete),
@@ -210,9 +349,15 @@ class CatalogStore:
     def save_data_changes(self, profile_id: str, data: GameDataSnapshot,
                           changes: EntityChangeSet, *, baseline=None):
         with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
             if not db.execute('SELECT 1 FROM data_snapshots WHERE profile_id=? AND id=?',
                               (profile_id, data.snapshot_id)).fetchone():
                 raise ValueError('当前资料快照尚未保存，无法保存比较结果。')
+            if baseline is not None:
+                state = self._entity_addition_state(db, profile_id)
+                self._remember_explicit_additions(state, changes)
+                if state:
+                    self._save_result(db, profile_id, 'entity_additions', data.snapshot_id, state)
             self._save_result(db, profile_id, 'data', data.snapshot_id, changes, baseline)
 
     def latest_data_result(self, profile_id: str):

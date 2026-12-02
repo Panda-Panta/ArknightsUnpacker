@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QLineEdit, QPushButton, QFileDialog, QDoubleSpinBox, QCheckBox, QTabWidget,
     QComboBox, QSizePolicy)
 from arknights_unpacker.contracts import BuildSpec, ExportFormat, ReportOptions, ExtractionResult, as_jsonable
-from .models import value
+from .models import is_latest_addition, value
 from .jobs import JobQueue
 from .pages import PageComposition
 from .object_preview import ObjectsDialog
@@ -645,8 +645,11 @@ class MainWindow(QMainWindow):
             self.show_status('请在设置中至少选择一种导出格式。')
             return
         if only_new and not value(self.services.entity_changes, 'baseline_id'):
-            self.show_status('没有可比较的历史数据基线，不能认定本次新增。')
-            return
+            rows = self.services.operators() if kind == 'operators' else self.services.modules()
+            confirmed_ids = {str(row['id']) for row in rows if is_latest_addition(row, comparable=False)}
+            if not ids or not confirmed_ids.issuperset(ids):
+                self.show_status('当前没有可导出的已确认新增资料。')
+                return
         operators, modules = (ids, []) if kind == 'operators' else ([], ids)
         # A single chosen module may enter the static panel; never combine modules.
         spec = replace(report_spec or self.pages.report_spec(kind, ids))
@@ -654,7 +657,7 @@ class MainWindow(QMainWindow):
         binding = report_binding or {'root': self.root_edit.text().strip(),
                                      'snapshot_id': value(self.services.gamedata, 'snapshot_id')}
         if kind == 'modules' and only_new and not options.title:
-            options = replace(options, title='本次新增模组')
+            options = replace(options, title='最近新增模组')
         try:
             lease = self.preview_cache.allocate('reports') if preview else None
         except (OSError, ValueError) as error:

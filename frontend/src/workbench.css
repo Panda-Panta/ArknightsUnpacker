@@ -513,11 +513,6 @@ button:focus-visible {
   border-color: var(--accent);
 }
 
-.table-shell .el-checkbox__inner::after {
-  top: 2px;
-  left: 5px;
-}
-
 .table-shell .el-checkbox__input.is-indeterminate .el-checkbox__inner::before {
   top: 6px;
 }

@@ -85,6 +85,8 @@ class AppServices:
         self.gameplay_catalog = None
         self.gamedata = None
         self.entity_changes = None
+        self.latest_additions: dict[str, set[str]] = {}
+        self.entity_update_times: dict[str, dict[str, float]] = {}
         self.baseline = None
 
     def save_config(self):
@@ -102,6 +104,8 @@ class AppServices:
             self.gameplay_catalog = None
             self.gamedata = None
             self.entity_changes = None
+            self.latest_additions = {}
+            self.entity_update_times = {}
             self.baseline = None
         self.installation = installation
         self.store.save_installation(installation)
@@ -151,6 +155,8 @@ class AppServices:
         self._select_installation(installation)
         self.scan_snapshot, self.file_changes, self.catalog = snapshot, changes, catalog
         self.gameplay_catalog = snapshot.manifest_versions.get('gameplay') if snapshot is not None else None
+        self.latest_additions, self.entity_update_times = (
+            self.store.latest_entity_observations(installation.profile_id) if data else ({}, {}))
         self.gamedata, self.entity_changes, self.baseline = data, entity_changes, baseline
         emit({"type": "progress", "message": "已恢复保存结果；重新扫描时将与完整基线比较。"})
         return {"snapshot": snapshot, "changes": changes, "catalog": catalog,
@@ -210,7 +216,7 @@ class AppServices:
         from .gamedata import load_gamedata, compare_entities
         cancel = cancel or CancelToken()
         installation = self._installation(root)
-        previous = self.baseline or self.store.latest_data_snapshot(installation.profile_id)
+        previous = self.store.latest_data_snapshot(installation.profile_id)
         value = self.runner.run("tables", {"root": str(installation.root),
                                            "cache_dir": str(self.data_root / "tables")}, emit, cancel)
         cancel.check()
@@ -223,10 +229,13 @@ class AppServices:
                                          "locale_evidence": "user_declared" if data.locale != "unknown" else "unknown"}
         if not data.created_at:
             data.created_at = time.time()
-        changes = compare_entities(previous, data)
+        local_changes = compare_entities(previous, data)
+        changes = compare_entities(self.baseline, data) if self.baseline is not None else local_changes
         cancel.check()
-        data = self.store.save_data_snapshot(installation.profile_id, data, changes, baseline=self.baseline)
+        data = self.store.save_data_snapshot(installation.profile_id, data, changes, baseline=self.baseline,
+                                             local_changes=local_changes)
         changes = replace(changes, current_id=data.snapshot_id)
+        self.latest_additions, self.entity_update_times = self.store.latest_entity_observations(installation.profile_id)
         self.gamedata, self.entity_changes = data, changes
         # Entity checks only need the verified core tables. Inventorying every
         # resource here delays their presentation and repeats the next scan.
@@ -249,6 +258,8 @@ class AppServices:
         if ids is None:
             ids = [k for k, v in table.items() if isinstance(v, dict) and k.startswith("char_")]
         changes = {c.get("char_id", c.get("id")): c for c in (self.entity_changes.operators if self.entity_changes else [])}
+        latest_added = self.latest_additions.get("operators", ())
+        updated_at = self.entity_update_times.get("operators", {})
         needle = query.casefold()
         result = []
         for char_id in ids:
@@ -260,6 +271,8 @@ class AppServices:
             result.append({"id": char_id, "name": item.get("name", char_id), "rarity": item.get("rarity", ""),
                            "profession": item.get("profession", ""),
                            "status": changes.get(char_id, {}).get("kind", "current"),
+                           "latest_added": char_id in latest_added,
+                           "updated_at": updated_at.get(char_id),
                            "obtainable": not item.get("isNotObtainable", False)})
         return sorted(result, key=lambda x: (str(x["name"]), x["id"]))
 
@@ -269,6 +282,8 @@ class AppServices:
         from .gamedata.repository import equipment, is_badge
         table = self.gamedata.tables.get("character_table", {})
         changes = {c.get("equip_id", c.get("id")): c for c in (self.entity_changes.modules if self.entity_changes else [])}
+        latest_added = self.latest_additions.get("modules", ())
+        updated_at = self.entity_update_times.get("modules", {})
         result = []
         for equip_id, item in equipment(self.gamedata.tables).items():
             if is_badge(item) or (changes_only and equip_id not in changes):
@@ -280,7 +295,9 @@ class AppServices:
                 continue
             result.append({"id": equip_id, "char_id": char_id, "char_name": char_name, "name": name,
                            "type": f"{item.get('typeName1', '')}-{item.get('typeName2') or ''}".strip("-"),
-                           "status": changes.get(equip_id, {}).get("kind", "current")})
+                           "status": changes.get(equip_id, {}).get("kind", "current"),
+                           "updated_at": updated_at.get(equip_id),
+                           "latest_added": equip_id in latest_added})
         return sorted(result, key=lambda x: (str(x["char_name"]), x["id"]))
 
     def operator_profile(self, char_id, spec=None):
@@ -371,8 +388,9 @@ class AppServices:
         self.baseline = baseline
         self.entity_changes = compare_entities(baseline, self._need_data())
         if self.installation:
-            self.store.save_data_changes(self.installation.profile_id, self.gamedata,
-                                         self.entity_changes, baseline=baseline)
+            profile_id = self.installation.profile_id
+            self.store.save_data_changes(profile_id, self.gamedata, self.entity_changes, baseline=baseline)
+            self.latest_additions = self.store.latest_entity_additions(profile_id)
         return self.entity_changes
 
     def export_snapshot(self, path):
@@ -396,9 +414,9 @@ class AppServices:
             raise ValueError("找不到该历史快照。")
         self.baseline = baseline
         self.entity_changes = compare_entities(baseline, self._need_data())
-        if self.installation:
-            self.store.save_data_changes(self.installation.profile_id, self.gamedata,
-                                         self.entity_changes, baseline=baseline)
+        if profile_id is not None:
+            self.store.save_data_changes(profile_id, self.gamedata, self.entity_changes, baseline=baseline)
+            self.latest_additions = self.store.latest_entity_additions(profile_id)
         return self.entity_changes
 
     def shutdown(self):

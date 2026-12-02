@@ -10,7 +10,8 @@ from .decoder import normalize_flatbuffer, schema
 
 
 _ACTIVITY_ID = re.compile(r"act\d+v?autochess", re.ASCII)
-_SEASON_ID = re.compile(r"V\d+_\d+", re.ASCII)
+# A hotfix can add a numeric component to a season under the same activity.
+_SEASON_ID = re.compile(r"V\d+_\d+(?:_\d+)?", re.ASCII)
 _MARKUP = re.compile(r"</>|<[@$][\w.-]+>|\{@unlock\}")
 _PLACEHOLDER = re.compile(r"\{(\d+):([^{}]+)\}")
 

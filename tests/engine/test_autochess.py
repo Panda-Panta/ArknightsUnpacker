@@ -28,7 +28,7 @@ def _vector(builder, *values, integers=False):
     return builder.EndVector()
 
 
-def _fixture(*, wrong_activity=False, extra_unknown_season=False):
+def _fixture(*, wrong_activity=False, extra_unknown_season=False, hotfix_season=None):
     builder = flatbuffers.Builder(1024)
     string = builder.CreateString
 
@@ -87,6 +87,11 @@ def _fixture(*, wrong_activity=False, extra_unknown_season=False):
         48: scales, 50: effects, 54: actions, 56: shops,
     })
     seasons = [entry(season_id, season)]
+    if hotfix_season:
+        hotfix_info = record(refs={4: string(hotfix_season), 6: string(activity_id),
+                                   8: string(activity_id + '_hotfix1')})
+        versions.append(entry(hotfix_season, hotfix_info))
+        seasons.append(entry(hotfix_season, season))
     if extra_unknown_season:
         extra_id = "V12_10"
         extra_info = record(refs={4: string(extra_id), 6: string(activity_id)})
@@ -124,9 +129,18 @@ def test_unknown_season_is_kept_without_invalidating_other_seasons():
     assert seasons["V12_10"]["diagnostics"]
 
 
+def test_decodes_hotfix_season_alongside_the_original_activity_season():
+    seasons = decode_autochess(_fixture(hotfix_season='V12_9_1'))
+    assert [item['season_id'] for item in seasons] == ['V12_9', 'V12_9_1']
+    assert all(item['activity_id'] == 'act57autochess' and not item['diagnostics'] for item in seasons)
+    assert seasons[1]['strategies'] == seasons[0]['strategies']
+    assert seasons[1]['bonds'] == seasons[0]['bonds']
+    assert seasons[1]['shops'] == seasons[0]['shops']
+
+
 @pytest.mark.parametrize(
-    "raw", [b"", bytes(132), _fixture(wrong_activity=True)],
-    ids=["empty", "invalid-root", "activity-mismatch"],
+    "raw", [b"", bytes(132), _fixture(wrong_activity=True), _fixture(hotfix_season='V12_9_hotfix')],
+    ids=["empty", "invalid-root", "activity-mismatch", "invalid-hotfix-id"],
 )
 def test_unrecognized_layout_does_not_return_data(raw):
     with pytest.raises(ValueError, match="卫戍协议"):

@@ -22,7 +22,7 @@ wheels = [
 
 [[package]]
 name = "arknights-unpacker-gui"
-version = "0.1.27"
+version = "0.1.28"
 source = { editable = "." }
 dependencies = [
     { name = "bson" },

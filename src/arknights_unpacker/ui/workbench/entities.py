@@ -13,7 +13,7 @@ from arknights_unpacker.contracts import BuildSpec, ExportFormat, ReportOptions,
 from arknights_unpacker.reports import compose_report
 from arknights_unpacker.reports.model import semantic_blocks
 
-from ..models import value
+from ..models import is_latest_addition, value
 from ..original_image import _copy_original_image
 
 
@@ -70,11 +70,16 @@ class WorkbenchEntities:
         if kind not in ('operators', 'modules'):
             return self._rows(kind)
         query = str(payload.get('query') or '').strip()
-        rows = (self.services.operators(query) if kind == 'operators' else self.services.modules(query))
+        list_rows = self.services.operators if kind == 'operators' else self.services.modules
+        rows = list_rows(query)
+        comparable = bool(value(self.services.entity_changes, 'baseline_id'))
+        has_additions = any(is_latest_addition(row, comparable) for row in (list_rows() if query else rows))
         status = payload.get('status')
-        if status:
+        if status == 'added':
+            rows = [row for row in rows if is_latest_addition(row, comparable)]
+        elif status:
             rows = [row for row in rows if row['status'] == status]
-        return {'rows': rows, 'baseline': bool(value(self.services.entity_changes, 'baseline_id')),
+        return {'rows': rows, 'baseline': comparable, 'hasAdditions': has_additions,
                 'version': value(self.services.gamedata, 'version', '')}
 
     def _profile(self, payload):
@@ -103,9 +108,10 @@ class WorkbenchEntities:
         kind = payload['kind']
         rows = self._rows(kind)
         if payload.get('onlyNew'):
-            if not value(self.services.entity_changes, 'baseline_id'):
-                raise ValueError('需要历史基线才能确认新增。')
-            ids = [row['id'] for row in rows if row['status'] == 'added']
+            comparable = bool(value(self.services.entity_changes, 'baseline_id'))
+            ids = [row['id'] for row in rows if is_latest_addition(row, comparable)]
+            if not ids and not comparable:
+                raise ValueError('当前没有可导出的已确认新增资料。')
         else:
             requested = payload.get('ids', [])
             if not isinstance(requested, list) or any(not isinstance(key, str) for key in requested):
@@ -123,7 +129,7 @@ class WorkbenchEntities:
         if preview:
             formats.update({ExportFormat.PNG, ExportFormat.HTML})
         if kind == 'modules' and payload.get('onlyNew'):
-            options = replace(options, title='本次新增模组')
+            options = replace(options, title='最近新增模组')
         lease = self.window.preview_cache.allocate('reports') if preview else None
         output = str(lease.path) if lease else self.window.output_root()
         if not output:

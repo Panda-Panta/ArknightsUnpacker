@@ -52,11 +52,13 @@ def render_description(description, blackboard=None, terms=None, inherited=None,
         entry = (terms or {}).get(key)
         if not entry:
             diagnostics.append(f'unresolved term: {key}')
-            return label + f' [术语:{key}]'
+            return label
         text = entry.get('description', '') if isinstance(entry, dict) else str(entry)
         if term_definitions is None:
-            # Other description types retain their existing inline glossary.
-            return label + ('（' + TAG.sub('', text) + '）' if text else '')
+            if resolving or not text:
+                return label
+            inline = TERM.sub(lambda nested: term(nested, (key,)), text)
+            return label + '（' + inline + '）'
         if key in resolving:
             # Cold and frozen are valid mutually linked glossary entries.
             return label

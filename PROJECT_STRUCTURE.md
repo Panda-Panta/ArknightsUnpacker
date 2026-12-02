@@ -134,3 +134,5 @@ HTML 所有技能与模组连续显示，移除技能／模组页签和等级控
 `ui/jobs.py` 在启动及每个任务终结后，将成功历史限制为最近20条；`ui/job_history.py` 仅移除对应任务JSON／事件，保留非成功与恢复祖先，不删除正式产物。`settled(job)` 在工作线程释放后通知主窗口结束预览生产占用。`ui/preview_cache.py` 为data/preview与previews分配带标记和QLockFile的独占目录，lease须同时结束生产并释放窗口后才删除；外部HTML延至程序退出。主窗口在队列修剪前扫描旧缓存归属，未知／链接／其他在用实例保留；对话框只释放显式绑定的lease，正式任务重复预览仍可打开。AppServices.extract/export的remember_output默认为True，临时预览传False，不改变正式输出设置。
 
 0.1.10界面更新：main_window.py管理可折叠的扫描选项／历史对照、当前页说明及可省略路径；settings.py自行拥有可滚动表单与固定保存栏，SettingsPage直接装配该视图。entity_view.py、explorer.py、updates.py各自拥有表格／空状态切换和就近清除筛选，不改变服务层数据或稳定ID。jobs.py仅改善空队列及进度呈现，未更改调度器。HTML模板2.3.0添加正文跳转、滚动目录位置及局部横表键盘访问，仍使用style.py和report_styles.json的2.2.0共享调色板；PNG排版器未改，PNG／HTML／TXT的正文由model.py统一精简为玩家资料，exporters.py的JSON仍直接保存完整ReportDocument，内部导航键不删除。新增界面回归在tests/gui/test_*_usability.py与tests/reports/test_html_usability.py；截图／真实快照验收在.work/ui-refresh-20261023/，不随包发布。
+
+资料观测由 `library/store.py` 保存至 SQLite `result_state`，按安装分别记录干员和模组的 ID、最近新增名单及已确认的更新时间。`gamedata/repository.py` 验证资料身份，`AppServices` 将结果提供给新增筛选、导出及资料更新时间列。

@@ -48,6 +48,13 @@ def test_default_rendering_keeps_inline_terms_for_other_description_types():
     assert not diagnostics
 
 
+def test_inline_definition_keeps_nested_label_without_exposing_its_missing_key():
+    terms = {'nightmare': {'description': '由<$ba.sleep>沉睡</>转换'}}
+    text, diagnostics = render_description('陷入<$nightmare>噩梦</>', terms=terms)
+    assert text == '陷入噩梦（由沉睡转换）'
+    assert diagnostics == ['unresolved term: ba.sleep']
+
+
 def test_collector_can_be_reused_without_duplicate_definitions():
     definitions = []
     for _ in range(2):
@@ -68,9 +75,11 @@ def test_nested_definitions_are_clean_and_retained():
 
 def test_unknown_terms_remain_diagnostic_and_recursive_terms_terminate():
     definitions = []
-    text, diagnostics = render_description('<$missing>未知</>', term_definitions=definitions)
-    assert text == '未知 [术语:missing]'
-    assert diagnostics == ['unresolved term: missing'] and definitions == []
+    for collector in (None, definitions):
+        text, diagnostics = render_description('施加<$ba.sleep>沉睡</>', term_definitions=collector)
+        assert text == '施加沉睡'
+        assert diagnostics == ['unresolved term: ba.sleep']
+    assert definitions == []
     text, diagnostics = render_description('<$loop>循环</>', terms={'loop': {'description': '<$loop>循环</>'}},
                                            term_definitions=definitions)
     assert text == '循环'

@@ -27,10 +27,10 @@ def test_new_modules_button_exports_one_named_collection(qtbot, tmp_path):
     assert len(rows) >= 3
     added = [row['id'] for row in rows[:2]]
     modified = rows[2]['id']
-    # Controlled comparison only: this test does not observe a server update.
+    # Seed the recorded batch independently of the current comparison.
+    services.latest_additions = {'modules': set(added)}
     services.entity_changes = EntityChangeSet('controlled-before', data.snapshot_id,
-        modules=[{'equip_id': item, 'kind': 'added'} for item in added] +
-                [{'equip_id': modified, 'kind': 'modified'}])
+        modules=[{'equip_id': modified, 'kind': 'modified'}])
     window = MainWindow(services)
     qtbot.addWidget(window)
     window.root_edit.setText(str(game))
@@ -51,14 +51,14 @@ def test_new_modules_button_exports_one_named_collection(qtbot, tmp_path):
         with Image.open(pngs[0].path) as image:
             image.verify()
         html = Path(htmls[0].path).read_text('utf-8')
-        assert '<title>本次新增模组</title>' in html
+        assert '<title>最近新增模组</title>' in html
         payload = json.loads(next(Path(a.path) for a in job.artifacts if a.format == 'json').read_text('utf-8'))
-        assert payload['title'] == '本次新增模组'
+        assert payload['title'] == '最近新增模组'
         assert {module['equip_id'] for module in payload['modules']} == set(added)
         assert 'changes' not in payload['metadata']
         assert job.request['options']['module_image_layout'] == 'single'
-        assert job.request['options']['title'] == '本次新增模组'
-        assert len(services.entity_changes.modules) == 3
+        assert job.request['options']['title'] == '最近新增模组'
+        assert len(services.entity_changes.modules) == 1
         assert window._dialogs[-1].pages.count() == 1
     finally:
         window.close()

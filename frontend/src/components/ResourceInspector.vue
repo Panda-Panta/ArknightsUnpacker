@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { ArrowDown, Document, FolderOpened, Download } from '@element-plus/icons-vue'
-import { cellText, fullTime, shortTime } from '../format.js'
+import { cellText, fullTime, resourceTimeTitle, shortTime } from '../format.js'
 
 const props = defineProps({
   row: { type: Object, default: undefined },
@@ -16,8 +16,8 @@ const details = computed(() => {
     ['文件大小', cellText(row, 'size')],
     ['用途', cellText(row, 'category')],
     ['来源', cellText(row, 'source')],
-    ['修改时间', shortTime(row.modified), fullTime(row.modified)],
-    ['创建时间', shortTime(row.created), fullTime(row.created)],
+    ['本机修改时间', cellText(row, 'modified'), resourceTimeTitle(row, 'modified')],
+    ['本机创建时间', cellText(row, 'created'), resourceTimeTitle(row, 'created')],
     ['首次观测', shortTime(row.observed), fullTime(row.observed)],
   ]
 })

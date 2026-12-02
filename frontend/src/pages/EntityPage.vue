@@ -1,6 +1,7 @@
 <script setup>
 import SystemFontSelect from '../components/SystemFontSelect.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { fullTime, shortTime } from '../format.js'
 
 const props = defineProps({ run: Function, state: Object, kind: String })
 const operator = computed(() => props.kind === 'operators')
@@ -10,6 +11,7 @@ const status = ref('')
 const rows = ref([])
 const version = ref('')
 const hasBaseline = ref(false)
+const hasAdditions = ref(false)
 const focused = ref('')
 const selected = ref([])
 const profile = ref(null)
@@ -17,7 +19,18 @@ const listBusy = ref(false)
 const profileBusy = ref(false)
 const page = ref(1)
 const pageSize = 60
-const visibleRows = computed(() => rows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const updateOrder = ref(null)
+const sortedRows = computed(() => {
+  if (!updateOrder.value) return rows.value
+  const direction = updateOrder.value === 'ascending' ? 1 : -1
+  return [...rows.value].sort((left, right) => {
+    const knownLeft = Number.isFinite(left.updated_at)
+    const knownRight = Number.isFinite(right.updated_at)
+    if (!knownLeft || !knownRight) return Number(knownRight) - Number(knownLeft)
+    return direction * (Math.floor(left.updated_at) - Math.floor(right.updated_at))
+  })
+})
+const visibleRows = computed(() => sortedRows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const currentProfileRow = computed(() => rows.value.find(row => row.id === focused.value))
 const spec = reactive({ phase: null, level: undefined, potential: undefined, trust: 200, module_id: '', module_level: 3 })
 const reportIds = computed(() => selected.value.length ? selected.value : focused.value ? [focused.value] : [])
@@ -54,6 +67,7 @@ function refreshList() {
     rows.value = result.rows
     version.value = result.version
     hasBaseline.value = result.baseline
+    hasAdditions.value = result.hasAdditions
     page.value = 1
     const ids = new Set(rows.value.map(row => row.id))
     selected.value = selected.value.filter(id => ids.has(id))
@@ -86,8 +100,24 @@ function selectRow(row) {
   loadProfile()
 }
 
+function selectClickedRow(row, _column, event) {
+  if (!event.ctrlKey && !event.metaKey && !event.shiftKey) selected.value = []
+  selectRow(row)
+}
+
+function sortByUpdate({ order }) {
+  updateOrder.value = order
+  page.value = 1
+}
+
 function toggle(id, enabled) {
   selected.value = enabled ? [...new Set([...selected.value, id])] : selected.value.filter(key => key !== id)
+}
+
+function statusLabel(row) {
+  const latestAdded = row.latest_added ?? (row.status === 'added' || row.status === 'new')
+  if (status.value === 'added' && latestAdded) return labels.added
+  return labels[row.status] ?? row.status
 }
 
 async function jumpTo(section) {
@@ -205,9 +235,10 @@ onBeforeUnmount(() => {
             <el-option value="modified" label="仅看变化" />
           </el-select>
         </div>
-        <p v-if="version && !hasBaseline" class="muted">历史未知 · 需要可比快照才能确认新增</p>
+        <p v-if="version && !hasBaseline && !hasAdditions" class="muted">历史未知 · 需要可比快照才能确认新增</p>
         <el-table v-loading="listBusy" :data="visibleRows" row-key="id" height="100%" stripe
-          :row-class-name="({ row }) => focused === row.id ? 'is-checked-row' : ''" @row-click="selectRow"
+          :row-class-name="({ row }) => focused === row.id ? 'is-checked-row' : ''" @row-click="selectClickedRow"
+          @sort-change="sortByUpdate"
           :empty-text="version ? '没有符合条件的资料' : '请先解析核心数据'">
           <el-table-column width="42" align="center">
             <template #header>
@@ -223,8 +254,15 @@ onBeforeUnmount(() => {
           </el-table-column>
           <el-table-column v-if="!operator" prop="char_name" label="干员" min-width="80" show-overflow-tooltip />
           <el-table-column prop="name" :label="operator ? '干员' : '模组'" min-width="135" show-overflow-tooltip />
+          <el-table-column prop="updated_at" label="资料更新时间" min-width="134" sortable="custom"
+            :sort-orders="['descending', 'ascending', null]">
+            <template #header><span title="本机解析检测到资料新增或变化的时间">资料更新时间</span></template>
+            <template #default="{ row }">
+              <span :title="fullTime(row.updated_at)">{{ shortTime(row.updated_at, true) }}</span>
+            </template>
+          </el-table-column>
           <el-table-column label="状态" width="72">
-            <template #default="{ row }">{{ labels[row.status] ?? row.status }}</template>
+            <template #default="{ row }">{{ statusLabel(row) }}</template>
           </el-table-column>
         </el-table>
         <div class="entity-pagination">
@@ -275,7 +313,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <footer class="entity-actions">
-      <el-button :disabled="!hasBaseline || !rows.some(row => row.status === 'added')" @click="exportReport(true)">导出新增资料</el-button>
+      <el-button :disabled="!hasAdditions" @click="exportReport(true)">导出最近新增资料</el-button>
       <el-button :disabled="!reportIds.length" @click="previewReport">预览选中资料</el-button>
       <el-button type="primary" :disabled="!reportIds.length" @click="exportReport()">导出选中资料</el-button>
     </footer>
@@ -310,7 +348,7 @@ onBeforeUnmount(() => {
 .entity-header, .entity-actions { display: flex; align-items: center; gap: 14px; padding: 14px 20px; background: var(--wash); border-bottom: 1px solid var(--rule); }
 .entity-header h2 { margin: 0; font-size: 23px; }
 .entity-header .el-button { margin-left: auto; }
-.entity-main { flex: 1; display: grid; grid-template-columns: minmax(290px, 30%) minmax(0, 1fr); min-height: 0; }
+.entity-main { flex: 1; display: grid; grid-template-columns: minmax(min(500px, 56%), 34%) minmax(0, 1fr); min-height: 0; }
 .entity-list, .entity-detail { display: flex; flex-direction: column; min-height: 0; }
 .entity-list { padding: 14px; border-right: 1px solid var(--rule); }
 .entity-filters, .entity-options, .preview-actions { display: flex; align-items: center; gap: 9px; }

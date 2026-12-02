@@ -24,7 +24,7 @@ const columns = [
   { key: 'category', label: '用途', minWidth: 103 },
   { key: 'source', label: '状态 / 来源', minWidth: 145 },
   { key: 'size', label: '大小', minWidth: 82 },
-  { key: 'modified', label: '修改时间', minWidth: 113 },
+  { key: 'modified', label: '本机修改时间', minWidth: 132 },
   { key: 'observed', label: '首次观测', minWidth: 113 },
   { key: 'evidence', label: '检测依据', minWidth: 158 },
 ]

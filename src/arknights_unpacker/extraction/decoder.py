@@ -5,6 +5,7 @@ import json
 import math
 import inspect
 import re
+import struct
 from functools import lru_cache
 from pathlib import Path
 import sys
@@ -13,7 +14,7 @@ from arknights_unpacker.paths import resource_root
 VENDOR_ROOT = resource_root() / 'vendor'
 if str(VENDOR_ROOT) not in sys.path:
     sys.path.insert(0, str(VENDOR_ROOT))
-DECODER_VERSION = 'pc-fbs-161d5e2-normalize-v1'
+DECODER_VERSION = 'pc-fbs-161d5e2-normalize-v2'
 
 @lru_cache(maxsize=256)
 def schema(name):
@@ -104,6 +105,8 @@ def decode_table_bytes(raw:bytes,name:str):
     profile=None
     if name=='building_data':
         root,profile=_adapt_pc_building(root)
+    elif name=='gamedata_const':
+        root,profile=_adapt_pc_gamedata_const(root)
     data,evidence=normalize_flatbuffer(root)
     if profile: evidence['$schemaProfile']=profile
     wrappers={'character_table':'characters','skill_table':'skills','battle_equip_table':'equips','token_table':'characters'}
@@ -138,11 +141,18 @@ def decode_text_bytes(raw:bytes,name:str):
         return bson.loads(decoded),{'format':'aes-bson'}
 
 
-class _PCBuildingRootTable:
-    """PC V078 inserts one root slot before Chars relative to pinned CN schema."""
-    def __init__(self,table): self.table=table
-    def __getattr__(self,name): return getattr(self.table,name)
-    def Offset(self,slot): return self.table.Offset(slot+2 if slot>=124 else slot)
+class _RootTableWithInsertedSlot:
+    """Apply the pinned getters to a root table with one inserted field."""
+
+    def __init__(self, table, inserted_slot):
+        self.table = table
+        self.inserted_slot = inserted_slot
+
+    def __getattr__(self, name):
+        return getattr(self.table, name)
+
+    def Offset(self, slot):
+        return self.table.Offset(slot + 2 if slot >= self.inserted_slot else slot)
 
 def _adapt_pc_building(root):
     # Validate semantic signatures at both shifted dictionary slots before applying.
@@ -160,5 +170,30 @@ def _adapt_pc_building(root):
             raise ValueError('PC building schema signature is not recognized')
     except Exception as e:
         raise ValueError('PC building schema signature is not recognized') from e
-    root._tab=_PCBuildingRootTable(root._tab)
+    root._tab=_RootTableWithInsertedSlot(root._tab, 124)
     return root,{'profile':'PC-V078-building-root-v1','validation':'chars@126 char_ key and buffs@128 buff key','rootOffsetMapping':'known CN root slots >=124 use PC slot +2','unknownPcRootSlots':[124,172,174,176,178],'unknownFieldsPreservedInRawSource':True}
+
+
+def _adapt_pc_gamedata_const(root):
+    table = root._tab
+    inserted_slot = 224
+    offset = table.Offset(inserted_slot)
+    if not offset:
+        return root, None
+    # In the pinned layout this slot is an integer. Only the observed string
+    # marks the inserted field, and opting into the new layout precedes decoding.
+    try:
+        marker = table.String(table.Pos + offset)
+    except struct.error:
+        return root, None
+    if marker != b'communication_channel':
+        return root, None
+
+    root._tab = _RootTableWithInsertedSlot(table, inserted_slot)
+    return root, {
+        'profile': 'PC-V080-gamedata-const-root-v1',
+        'validation': 'communication_channel string@224',
+        'rootOffsetMapping': 'known CN root slots 224 through 252 use PC slot +2',
+        'unknownPcRootSlots': [slot for slot in (224, 256, 258, 260, 262) if table.Offset(slot)],
+        'unknownFieldsPreservedInRawSource': True,
+    }

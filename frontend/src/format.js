@@ -1,19 +1,27 @@
-const dateTime = new Intl.DateTimeFormat('zh-CN', {
+const dateTimeParts = {
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
   hour12: false,
-})
+}
+const dateTime = new Intl.DateTimeFormat('zh-CN', dateTimeParts)
+const fileDateTime = new Intl.DateTimeFormat('zh-CN', { ...dateTimeParts, second: '2-digit' })
 
-export function shortTime(value) {
+export function shortTime(value, showSeconds = false) {
   if (!Number.isFinite(value)) return '—'
-  return dateTime.format(new Date(value * 1000)).replace(/\//g, '-')
+  const formatter = showSeconds ? fileDateTime : dateTime
+  return formatter.format(new Date(value * 1000)).replace(/\//g, '-')
 }
 
 export function fullTime(value) {
   if (!Number.isFinite(value)) return '未知'
   return new Date(value * 1000).toLocaleString('zh-CN', { hour12: false })
+}
+
+export function resourceTimeTitle(row, key) {
+  const value = row[key]
+  return Number.isFinite(value) ? fullTime(value) + '（Windows 文件属性）' : '未知'
 }
 
 export function sizeText(value) {
@@ -38,8 +46,8 @@ export const resourceColumns = [
   { key: 'category', label: '用途', minWidth: 102 },
   { key: 'extension', label: '类型', minWidth: 76 },
   { key: 'size', label: '大小', minWidth: 82 },
-  { key: 'modified', label: '修改时间', minWidth: 112 },
-  { key: 'created', label: '创建时间', minWidth: 112 },
+  { key: 'modified', label: '本机修改时间', minWidth: 132 },
+  { key: 'created', label: '本机创建时间', minWidth: 132 },
   { key: 'observed', label: '首次观测', minWidth: 112 },
   { key: 'source', label: '状态 / 来源', minWidth: 110 },
 ]
@@ -53,7 +61,8 @@ export const objectColumns = [
 
 export function cellText(row, key) {
   if (key === 'size') return sizeText(row.size)
-  if (['modified', 'created', 'observed'].includes(key)) return shortTime(row[key])
+  if (key === 'modified' || key === 'created') return shortTime(row[key], true)
+  if (key === 'observed') return shortTime(row.observed)
   if (key === 'extension' && row.kind === 'directory') return '文件夹'
   if (key === 'source') return sourceText(row)
   return row[key] || '—'

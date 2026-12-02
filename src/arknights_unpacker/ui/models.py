@@ -10,6 +10,10 @@ def value(obj, key, default=None):
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
 
+def is_latest_addition(row, comparable=True):
+    return row.get('latest_added', comparable and row.get('status') in ('added', 'new'))
+
+
 def size_text(size):
     n = float(size or 0)
     for unit in ('B', 'KiB', 'MiB', 'GiB'):

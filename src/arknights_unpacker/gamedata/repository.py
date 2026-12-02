@@ -8,6 +8,7 @@ from .normalize import normalize_table
 
 NORMALIZATION_VERSION = 1
 CORE = ('character_table', 'skill_table', 'building_data', 'uniequip_table', 'battle_equip_table', 'favor_table')
+IDENTITY_TABLES = {'operators': 'character_table', 'modules': 'uniequip_table'}
 
 
 def stable_digest(value):
@@ -21,6 +22,32 @@ def equipment(tables):
 
 def is_badge(record):
     return record.get('type') == 'INITIAL' or record.get('typeName1') == 'INITIAL' or record.get('uniEquipType') == 'INITIAL'
+
+
+def entity_identities(data, kind):
+    """Return the cached IDs and the IDs eligible to be called new."""
+    name = IDENTITY_TABLES[kind]
+    table = data.tables.get(name)
+    if not isinstance(table, dict):
+        return None
+    if not data.complete:
+        evidence = data.sources.get(name, {}).get('field_evidence', {}).get('resourceVerification', {})
+        if not (evidence.get('manifestMatch') and evidence.get('sizeMatch')):
+            return None
+        if any(message.startswith((name + ':', name + '/')) for message in data.diagnostics):
+            return None
+    if kind == 'operators':
+        indexes = data.tables.get('_indexes', {})
+        operators = indexes.get('operators')
+        if operators is None:
+            return None
+        known = set(table)
+        return known, (known.intersection(operators) - indexes.get('forms', {}).keys())
+    records = table.get('equipDict')
+    if not isinstance(records, dict):
+        return None
+    known = {key for key, record in records.items() if not is_badge(record)}
+    return known, known
 
 
 def load_gamedata(sources: TableSourceSet) -> GameDataSnapshot:

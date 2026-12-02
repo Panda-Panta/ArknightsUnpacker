@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Document, Files, Folder } from '@element-plus/icons-vue'
-import { cellText, fullTime } from '../format.js'
+import { cellText, fullTime, resourceTimeTitle } from '../format.js'
 
 const props = defineProps({
   rows: { type: Array, required: true },
@@ -63,6 +63,7 @@ function choose(row, _column, event) {
   } else if (additive && selectable(row)) {
     toggle(row, !props.checked.has(row.id))
   } else {
+    if (!event.shiftKey && !additive && props.checked.size) emit('selection', new Set())
     anchorId = row.id
   }
   emit('focus', row)
@@ -150,7 +151,8 @@ function rowIcon(row) {
 
 function tooltip(row, key) {
   if (key === 'name') return row.path || row.name
-  if (key === 'modified' || key === 'created' || key === 'observed') return fullTime(row[key])
+  if (key === 'modified' || key === 'created') return resourceTimeTitle(row, key)
+  if (key === 'observed') return fullTime(row.observed)
   return cellText(row, key)
 }
 
